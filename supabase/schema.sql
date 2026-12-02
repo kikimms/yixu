@@ -5,9 +5,12 @@ create table if not exists public.garments (
   owner uuid not null default auth.uid(),
   name text not null check (char_length(name) between 1 and 60),
   category text not null check (category in ('上衣','下装','连衣裙','外套','鞋履','包袋','配饰')),
+  subcategory text not null default '',
   image_path text not null,
   created_at timestamptz not null default now()
 );
+
+alter table public.garments add column if not exists subcategory text not null default '';
 
 create table if not exists public.outfits (
   id uuid primary key default gen_random_uuid(),
