@@ -50,6 +50,7 @@ function App() {
   const [dirty, setDirty] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [schemaReady, setSchemaReady] = useState(true);
   const board = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: string; px: number; py: number; x: number; y: number } | null>(null);
 
@@ -88,6 +89,7 @@ function App() {
     let garmentRows: Partial<Item>[] = garments.data ?? [];
     if (garmentError && missingSubcategory(garmentError.message)) {
       supportsSubcategory = false;
+      setSchemaReady(false);
       const fallback = await supabase.from("garments").select("id,name,category,image_path").order("created_at", { ascending: false });
       garmentError = fallback.error;
       garmentRows = fallback.data ?? [];
@@ -254,6 +256,7 @@ function App() {
     <main>
       {(message || error) && <div className={error ? "toast error" : "toast"}>{error || message}</div>}
       {!ready && <div className="local-banner">本机体验模式 · 衣物和穿搭保存在当前浏览器</div>}
+      {ready && !schemaReady && <div className="local-banner">二级分类暂不可用；需更新线上数据库后才能保存具体分类。</div>}
       <header><b>衣序 <small>YIXU</small></b><span>让已有的衣服，拥有更多可能。</span><button className="ghost" onClick={() => navigate("me")}>我的</button></header>
 
       <nav className="tabs" aria-label="主导航">
@@ -276,7 +279,7 @@ function App() {
         <section className="closet">
           <div className="section-title"><div><p className="eyebrow">MY WARDROBE</p><h1>我的衣橱 <small>{items.length} 件</small></h1></div><button onClick={() => setUploadOpen(true)}><Plus size={18} />添加衣物</button></div>
           <div className="chips"><button data-active={category === "全部"} onClick={() => { setCategory("全部"); setSubcategory("全部"); setOnlyAdded([]); }}>全部</button>{cats.map((cat) => <button key={cat} data-active={category === cat} onClick={() => { setCategory(cat); setSubcategory("全部"); setOnlyAdded([]); }}>{cat}</button>)}</div>
-          {(subcats[category] || []).length > 0 && <div className="chips secondary-chips"><button data-active={subcategory === "全部"} onClick={() => setSubcategory("全部")}>全部</button>{subcats[category].map((sub) => <button key={sub} data-active={subcategory === sub} onClick={() => setSubcategory(sub)}>{sub}</button>)}</div>}
+          {schemaReady && (subcats[category] || []).length > 0 && <div className="chips secondary-chips"><button data-active={subcategory === "全部"} onClick={() => setSubcategory("全部")}>全部</button>{subcats[category].map((sub) => <button key={sub} data-active={subcategory === sub} onClick={() => setSubcategory(sub)}>{sub}</button>)}</div>}
           <label className="search"><Search size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索衣物名称" /></label>
           {onlyAdded.length > 0 && <div className="added-note">已保存 {onlyAdded.length} 件衣物 · 正在查看刚添加的衣物 <button className="ghost" onClick={() => setOnlyAdded([])}>查看全部</button></div>}
           {items.length === 0 ? (
@@ -366,7 +369,7 @@ function App() {
         </section>
       )}
       {tab === "me" && <section className="closet me"><p className="eyebrow">YOUR SPACE</p><h1>我的衣序</h1><p>{user.email}</p><div className="stats"><span><b>{items.length}</b>件衣物</span><span><b>{outfits.length}</b>套搭配</span></div>{supabase && <button className="secondary" onClick={() => supabase.auth.signOut()}><LogOut size={16} />退出登录</button>}</section>}
-      {uploadOpen && <UploadDialog initialCategory={category === "全部" ? "" : category} onClose={() => setUploadOpen(false)} onSave={async (entries, report) => {
+      {uploadOpen && <UploadDialog allowSubcategory={schemaReady} initialCategory={category === "全部" ? "" : category} onClose={() => setUploadOpen(false)} onSave={async (entries, report) => {
         const saved: string[] = [];
         for (const entry of entries) {
           try { saved.push(await uploadClothing(entry.file, entry.name, entry.category, entry.subcategory) || ""); report(entry.file, "已保存"); }
@@ -375,7 +378,7 @@ function App() {
         if (saved.length) { await refresh(); setOnlyAdded(saved); setCategory("全部"); setSubcategory("全部"); setQuery(""); flash(`已保存 ${saved.length} 件衣物`); setTab("closet"); }
         return saved;
       }} />}
-      {editingItem && <EditDialog item={editingItem} onClose={() => setEditingItem(null)} onSave={updateClothing} onDelete={deleteItem} onAdd={() => { const item = editingItem; setEditingItem(null); add(item); }} />}
+      {editingItem && <EditDialog allowSubcategory={schemaReady} item={editingItem} onClose={() => setEditingItem(null)} onSave={updateClothing} onDelete={deleteItem} onAdd={() => { const item = editingItem; setEditingItem(null); add(item); }} />}
     </main>
   );
 }
@@ -455,7 +458,8 @@ function GarmentCard({ item, onOpen, onAdd }: { item: Item; onOpen: () => void; 
 }
 
 type Draft = { key: string; file: File; preview: string; name: string; category: string; subcategory: string; status: string };
-function UploadDialog({ initialCategory, onClose, onSave }: { initialCategory: string; onClose: () => void; onSave: (entries: Draft[], report: (file: File, status: string) => void) => Promise<string[]> }) {
+function UploadDialog({ allowSubcategory, initialCategory, onClose, onSave }: { allowSubcategory: boolean; initialCategory: string; onClose: () => void; onSave: (entries: Draft[], report: (file: File, status: string) => void) => Promise<string[]> }) {
+  const visibleSubcats = allowSubcategory ? subcats : {} as Record<string, string[]>;
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [uniform, setUniform] = useState("");
   const [busy, setBusy] = useState(false);
@@ -480,10 +484,11 @@ function UploadDialog({ initialCategory, onClose, onSave }: { initialCategory: s
     if (saved.length === drafts.length) onClose();
     else setDrafts((current) => current.filter((draft) => draft.status !== "已保存"));
   }
-  return <div className="overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}><section className="dialog upload-dialog" role="dialog" aria-modal="true" aria-label="添加衣物"><div className="dialog-head"><div><p className="eyebrow">ADD TO WARDROBE</p><h2>添加衣物</h2></div><button className="icon-button" onClick={onClose} disabled={busy} aria-label="关闭"><X /></button></div><div className="upload-zone"><ImagePlus size={34} /><h3>选一张或多张衣物照片</h3><p>随后逐件填写名称、手动确认类别。</p><div className="upload-actions"><label>从相册或设备选择<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => { addFiles(event.target.files); event.target.value = ""; }} /></label><label><Camera size={17} />拍照上传<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={(event) => { addFiles(event.target.files); event.target.value = ""; }} /></label></div><small>支持 JPG、PNG、WebP，单张上限 12MB</small></div>{drafts.length > 0 && <><div className="batch-tools"><b>已选择 {drafts.length} 张</b><select aria-label="统一设置类别" value={uniform} onChange={(event) => setUniform(event.target.value)}><option value="">所选图片统一设置类别</option>{cats.map((cat) => <option key={cat}>{cat}</option>)}</select><button className="secondary" onClick={() => { if (uniform) setDrafts((current) => current.map((draft) => ({ ...draft, category: uniform, subcategory: "" }))); }}>应用到全部</button></div>{drafts.map((draft, index) => <div className="batch-card" key={draft.key}><img src={draft.preview} alt={`第 ${index + 1} 张衣物预览`} /><div><b>{index + 1} / {drafts.length}</b><label>名称<input value={draft.name} maxLength={60} onChange={(event) => change(draft.key, { name: event.target.value })} /></label><label>类别（必选）<select value={draft.category} onChange={(event) => change(draft.key, { category: event.target.value, subcategory: "" })}><option value="">请选择类别</option>{cats.map((cat) => <option key={cat}>{cat}</option>)}</select></label>{subcats[draft.category] && <label>具体分类（可选）<select value={draft.subcategory} onChange={(event) => change(draft.key, { subcategory: event.target.value })}><option value="">暂不选择</option>{subcats[draft.category].map((sub) => <option key={sub}>{sub}</option>)}</select></label>}{draft.status && <small className={draft.status === "已保存" ? "ok" : "error-text"}>{draft.status}</small>}<button className="text-button" onClick={() => { URL.revokeObjectURL(draft.preview); setDrafts((current) => current.filter((row) => row.key !== draft.key)); }}>移除这张</button></div></div>)}</>}{error && <p className="error-text" role="status">{error}</p>}<button className="primary-wide" disabled={busy} onClick={() => void save()}>{busy ? <><Loader2 className="spin" />保存中…</> : <><Check size={18} />保存衣物</>}</button></section></div>;
+  return <div className="overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}><section className="dialog upload-dialog" role="dialog" aria-modal="true" aria-label="添加衣物"><div className="dialog-head"><div><p className="eyebrow">ADD TO WARDROBE</p><h2>添加衣物</h2></div><button className="icon-button" onClick={onClose} disabled={busy} aria-label="关闭"><X /></button></div><div className="upload-zone"><ImagePlus size={34} /><h3>选一张或多张衣物照片</h3><p>随后逐件填写名称、手动确认类别。</p><div className="upload-actions"><label>从相册或设备选择<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => { addFiles(event.target.files); event.target.value = ""; }} /></label><label><Camera size={17} />拍照上传<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={(event) => { addFiles(event.target.files); event.target.value = ""; }} /></label></div><small>支持 JPG、PNG、WebP，单张上限 12MB</small></div>{drafts.length > 0 && <><div className="batch-tools"><b>已选择 {drafts.length} 张</b><select aria-label="统一设置类别" value={uniform} onChange={(event) => setUniform(event.target.value)}><option value="">所选图片统一设置类别</option>{cats.map((cat) => <option key={cat}>{cat}</option>)}</select><button className="secondary" onClick={() => { if (uniform) setDrafts((current) => current.map((draft) => ({ ...draft, category: uniform, subcategory: "" }))); }}>应用到全部</button></div>{drafts.map((draft, index) => <div className="batch-card" key={draft.key}><img src={draft.preview} alt={`第 ${index + 1} 张衣物预览`} /><div><b>{index + 1} / {drafts.length}</b><label>名称<input value={draft.name} maxLength={60} onChange={(event) => change(draft.key, { name: event.target.value })} /></label><label>类别（必选）<select value={draft.category} onChange={(event) => change(draft.key, { category: event.target.value, subcategory: "" })}><option value="">请选择类别</option>{cats.map((cat) => <option key={cat}>{cat}</option>)}</select></label>{visibleSubcats[draft.category] && <label>具体分类（可选）<select value={draft.subcategory} onChange={(event) => change(draft.key, { subcategory: event.target.value })}><option value="">暂不选择</option>{visibleSubcats[draft.category].map((sub) => <option key={sub}>{sub}</option>)}</select></label>}{draft.status && <small className={draft.status === "已保存" ? "ok" : "error-text"}>{draft.status}</small>}<button className="text-button" onClick={() => { URL.revokeObjectURL(draft.preview); setDrafts((current) => current.filter((row) => row.key !== draft.key)); }}>移除这张</button></div></div>)}</>}{error && <p className="error-text" role="status">{error}</p>}<button className="primary-wide" disabled={busy} onClick={() => void save()}>{busy ? <><Loader2 className="spin" />保存中…</> : <><Check size={18} />保存衣物</>}</button></section></div>;
 }
 
-function EditDialog({ item, onClose, onSave, onDelete, onAdd }: { item: Item; onClose: () => void; onSave: (item: Item, name: string, category: string, subcategory: string, file: File | null) => Promise<void>; onDelete: (item: Item) => Promise<boolean>; onAdd: () => void }) {
+function EditDialog({ allowSubcategory, item, onClose, onSave, onDelete, onAdd }: { allowSubcategory: boolean; item: Item; onClose: () => void; onSave: (item: Item, name: string, category: string, subcategory: string, file: File | null) => Promise<void>; onDelete: (item: Item) => Promise<boolean>; onAdd: () => void }) {
+  const visibleSubcats = allowSubcategory ? subcats : {} as Record<string, string[]>;
   const [name, setName] = useState(item.name);
   const [category, setCategory] = useState(item.category === "外套" ? "上衣" : item.category === "包袋" ? "配饰" : item.category);
   const [subcategory, setSubcategory] = useState(item.subcategory || (item.category === "外套" ? "外套" : item.category === "包袋" ? "包袋" : ""));
@@ -493,7 +498,7 @@ function EditDialog({ item, onClose, onSave, onDelete, onAdd }: { item: Item; on
   const [error, setError] = useState("");
   useEffect(() => { if (!file) return; const next = URL.createObjectURL(file); setPreview(next); return () => URL.revokeObjectURL(next); }, [file]);
   async function save() { if (!name.trim() || !category) { setError("请填写名称和类别。"); return; } setBusy(true); try { await onSave(item, name.trim(), category, subcategory, file); } catch (e) { setError(e instanceof Error ? e.message : "保存失败，请重试"); } finally { setBusy(false); } }
-  return <div className="overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="dialog" role="dialog" aria-modal="true" aria-label="编辑衣物"><div className="dialog-head"><h2>编辑衣物</h2><button className="icon-button" onClick={onClose} aria-label="关闭"><X /></button></div><div className="edit-photo"><img src={preview} alt={name} /></div><label className="field">更换图片<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { const next = event.target.files?.[0] || null; if (next && next.size > 12 * 1024 * 1024) { setError("单张图片不能超过 12MB。"); return; } setFile(next); }} /></label><label className="field">名称<input value={name} onChange={(event) => setName(event.target.value)} maxLength={60} /></label><label className="field">类别<select value={category} onChange={(event) => { setCategory(event.target.value); setSubcategory(""); }}>{cats.map((cat) => <option key={cat}>{cat}</option>)}</select></label>{subcats[category] && <label className="field">具体分类（可选）<select value={subcategory} onChange={(event) => setSubcategory(event.target.value)}><option value="">暂不选择</option>{subcats[category].map((sub) => <option key={sub}>{sub}</option>)}</select></label>}{error && <p className="error-text" role="status">{error}</p>}<button className="primary-wide" disabled={busy} onClick={() => void save()}>{busy ? "保存中…" : "保存修改"}</button><div className="dialog-actions"><button className="secondary" onClick={onAdd}>加入搭配</button><button className="danger" onClick={() => { if (window.confirm(`确定删除“${item.name}”吗？`)) void onDelete(item).then((removed) => { if (removed) onClose(); }); }}><Trash2 size={16} />删除衣物</button></div></section></div>;
+  return <div className="overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="dialog" role="dialog" aria-modal="true" aria-label="编辑衣物"><div className="dialog-head"><h2>编辑衣物</h2><button className="icon-button" onClick={onClose} aria-label="关闭"><X /></button></div><div className="edit-photo"><img src={preview} alt={name} /></div><label className="field">更换图片<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { const next = event.target.files?.[0] || null; if (next && next.size > 12 * 1024 * 1024) { setError("单张图片不能超过 12MB。"); return; } setFile(next); }} /></label><label className="field">名称<input value={name} onChange={(event) => setName(event.target.value)} maxLength={60} /></label><label className="field">类别<select value={category} onChange={(event) => { setCategory(event.target.value); setSubcategory(""); }}>{cats.map((cat) => <option key={cat}>{cat}</option>)}</select></label>{visibleSubcats[category] && <label className="field">具体分类（可选）<select value={subcategory} onChange={(event) => setSubcategory(event.target.value)}><option value="">暂不选择</option>{visibleSubcats[category].map((sub) => <option key={sub}>{sub}</option>)}</select></label>}{error && <p className="error-text" role="status">{error}</p>}<button className="primary-wide" disabled={busy} onClick={() => void save()}>{busy ? "保存中…" : "保存修改"}</button><div className="dialog-actions"><button className="secondary" onClick={onAdd}>加入搭配</button><button className="danger" onClick={() => { if (window.confirm(`确定删除“${item.name}”吗？`)) void onDelete(item).then((removed) => { if (removed) onClose(); }); }}><Trash2 size={16} />删除衣物</button></div></section></div>;
 }
 
 function SaveOutfit({ disabled, initialName, onSave }: { disabled: boolean; initialName: string; onSave: (name: string) => Promise<void> }) {
